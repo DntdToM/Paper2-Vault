@@ -10,11 +10,15 @@ GRASP represents the state-of-the-art (SOTA) in **Hard-Label Black-Box Adversari
 2. **Excessive file-size inflation and noisy benign byte transplantation** (e.g., in GAMMA, MiniMal) that dilutes adversarial utility and creates high transmission/detection overhead.
 
 GRASP addresses these through a 3-stage cascaded pipeline:
-- **Stage A (Gradient-based Warm-Up):** Bypasses non-differentiability using **Gumbel-Softmax relaxation** over discrete surrogate inputs (MalConv/AvastNet on bytes, EMBER-DNN on features) to push malware near the decision boundary with **0 target queries** and **0 file overhead**.
+- **Stage A (Gradient-based Warm-Up):** Bypasses non-differentiability using **Gumbel-Softmax relaxation** over discrete surrogate inputs (MalConv on bytes, EMBER-DNN on features) to push malware near the decision boundary with **0 target queries** and **0 file overhead**.
 - **Stage B (RL-based Refinement):** Uses a **Stateless Multi-Armed Bandit (MAB) with Thompson Sampling** to cross the boundary, accelerated by a dynamically maintained **Perturbation Library $\mathcal{L}$** (capacity $M=150$, initialized with 50 benign seeds, utility scoring $s_c = \alpha_c / \beta_c$) that caches and reuses verified high-utility byte chunks.
 - **Stage C (Perturbation Minimization):** Employs a **coarse-to-fine sliding-window deletion strategy** across appended overlay bytes (budget $\le 30$ queries for ML models, $\le 5$ queries for VirusTotal) to prune redundant bytes while preserving evasion, feeding compact patterns back into $\mathcal{L}$.
 
 The target directory structure will follow the modular, publication-grade standard established by **VERITAS** as referenced by the user.
+
+> [!IMPORTANT]
+> **Pure Attacker Model Scope (No Target Building):**
+> This repository strictly builds the **GRASP Adversarial Evasion Model** (Stage A Warm-Up Agent with internal surrogates, Stage B MAB Agent with Perturbation Library $\mathcal{L}$, Stage C Sliding-Window Overlay Pruner, and PE mutation actions). Target detectors (victim models such as EMBER LightGBM or MalConv targets) are **NOT built, bundled, or trained** in this repository; the environment interacts with victim models purely via an external black-box oracle callback (`oracle_fn(pe_bytes) -> int`).
 
 ---
 
@@ -45,6 +49,19 @@ The target directory structure will follow the modular, publication-grade standa
 
 ---
 
+> [!NOTE]
+> ### 3. MAB Reference Architecture (`evasion-models/MAB-malware-shorted`)
+> GRASP's RL refinement stage directly builds upon the Multi-Armed Bandit (MAB) framework by Song et al. [2022] (Section 4.3). We explicitly reference the existing local implementation at `evasion-models/MAB-malware-shorted` (`core/bandit.py`, `core/arm.py`) for:
+> - The core Bayesian Thompson Sampling selection logic: `samples = [np.random.beta(alpha, beta) for ...]`.
+> - Arm state representation and Beta posterior update mechanism ($\alpha \leftarrow \alpha + 1$ on evasion success, $\beta \leftarrow \beta + 1$ on failure).
+> - We extend this foundation with GRASP's dynamic **Perturbation Library $\mathcal{L}$** (capacity $M=150$, unverified benign seed initialization, utility-based scoring $s_c = \alpha_c / \beta_c$, and Stage C minimized overlay registration).
+
+> [!NOTE]
+> ### 4. Decoupled Codebase Implementation & Dataset Training
+> Full codebase implementation (all 10 actions + pruning, differentiable surrogate forward/backward computation graphs for MalConv and EMBER-DNN, MAB engine with Perturbation Library, and pipeline orchestrators) will be constructed and verified using unit tests and existing local weights (`binary_malconv`, local EMBER). The formal training of surrogate weights will be executed using `scripts/train_surrogates.py` once the research group finalizes the benchmark dataset.
+
+---
+
 ## Reference Architecture (VERITAS Alignment)
 
 The baseline will be organized following the modular, publication-grade standard established by **VERITAS**:
@@ -55,18 +72,22 @@ The baseline will be organized following the modular, publication-grade standard
 | :--- | :--- | :--- | :--- |
 | **`actions/`** | `pe_mutator.py`, `base_action.py`, `cfg_nop_actions.py`... | `pe_mutator.py`, `base_action.py`, `overlay_pruner.py`, `benign_extractor.py` | 10 atomic PE actions (Table 1) + Stage C sliding-window pruning + benign fragment harvesting |
 | **`agent/`** | `veritas_agent.py`, `agent_network.py`, `per_buffer.py` | `warmup_agent.py`, `mab_agent.py`, `perturbation_library.py`, `grasp_pipeline.py` | Stage A Gumbel-Softmax optimizer + Stage B Thompson Sampling MAB + Dynamic Perturbation Library $\mathcal{L}$ + 3-Stage orchestrator |
-| **`env/`** | `malware_env.py`, `adv_RL_env/` | `malware_env.py`, `target_detector.py`, `surrogate_detector.py` | Hard-label black-box environment ($Q=250$), Target detector oracles (MalConv, EMBER, VT), Differentiable PyTorch surrogates |
+| **`env/`** | `malware_env.py`, `adv_RL_env/` | `malware_env.py`, `surrogate_detector.py` | Hard-label black-box environment ($Q=250$), external oracle callback interface, Differentiable PyTorch surrogates |
 | **`features/`** | `state_builder.py` | `ember_extractor.py`, `byte_extractor.py`, `pe_structure.py` | EMBER 2381-dim feature extractor, Raw 2MB byte sequence extractor, LIEF/pefile structural parser |
-| **`models/`** | `checkpoints/` | `surrogates/` (MalConv, AvastNet, EMBER-DNN), `targets/`, `checkpoints/` | Neural weights for surrogate models and benchmark target models |
-| **`configs/`** | `train.yaml`, `test.yaml` | `default.yaml`, `eval_malconv.yaml`, `eval_ember.yaml`, `eval_virustotal.yaml` | Hyperparameters, query budgets, library capacities, and model paths |
+| **`models/`** | `checkpoints/` | `surrogates/` (MalConv, EMBER-DNN), `checkpoints/` | Neural weights and architectures for internal Stage A surrogate models |
+| **`configs/`** | `train.yaml`, `test.yaml` | `default.yaml`, `attack.yaml` | Attack configurations, query budgets, library capacities, and surrogate configs |
 | **`data/`** | `benign_content/`, `dataset/` | `benign_seeds/`, `samples/` | 50 initial benign seeds for $\mathcal{L}$, evaluation malware binaries |
-| **`scripts/`** | `train.py`, `test.py`, `prepare_benign_content.py` | `run_grasp.py`, `eval_batch.py`, `extract_benign_seeds.py`, `verify_evaded_pe.py` | End-to-end evaluation, seed preparation, structural & sandbox verification |
+| **`scripts/`** | `train.py`, `test.py`, `prepare_benign_content.py` | `run_grasp.py`, `eval_batch.py`, `extract_benign_seeds.py`, `verify_evaded_pe.py`, `train_surrogates.py` | End-to-end evaluation, seed preparation, structural & sandbox verification, surrogate training |
 | **`utils/`** | `RetDec/`, `upx/` | `pe_utils.py`, `logger.py`, `metrics.py` | Safe PE binary I/O in `/dev/shm`, metrics calculation (ASR, $Q_{\text{used}}$, Perturbation Rate $P$) |
-| **Root Files** | `README.md`, `how-to-run.md`, `requirements.txt`, `bib.bib`, `q.md` | `README.md`, `how-to-run.md`, `requirements.txt`, `bib.bib`, `q.md` | Reproducibility docs, step-by-step CLI execution guide, paper-to-code traceability matrix |
+| **Root Files** | `README.md`, `how-to-run.md`, `requirements.txt` | `README.md`, `how-to-run.md`, `requirements.txt` | Reproducibility documentation, execution guide, environment dependencies |
 
 ---
 
 ## Detailed Algorithmic & Mathematical Specifications
+
+### 0. Threat Model & Adversary Optimization Goal (Section 3, Eq. 1)
+Given a malicious PE file $x$, the adversary's goal is to craft a perturbation $\delta$ to generate an adversarial malware sample $x_{\text{adv}}$ that misleads the black-box detector $f$, strictly preserves original malicious functionality $\mathcal{F}(x)$, and minimizes file-size inflation within a query budget $Q$:
+$$\min_{\delta} \frac{\text{size}(x_{\text{adv}}) - \text{size}(x)}{\text{size}(x)}, \quad \text{s.t.} \begin{cases} f(x_{\text{adv}}) \neq f(x) \\ \mathcal{F}(x_{\text{adv}}) = \mathcal{F}(x) \\ q \le Q \end{cases} \quad (1)$$
 
 ```mermaid
 flowchart TD
@@ -75,7 +96,7 @@ flowchart TD
         LIEFParse --> ByteBranch["Bytes-level Branch (SA, DA)"]
         LIEFParse --> FeatBranch["Feature-level Branch (VM, TM)"]
         
-        ByteBranch --> GS_Byte["Gumbel-Softmax Relaxation<br/>D_shared in R^(256x8) (MalConv / AvastNet)"]
+        ByteBranch --> GS_Byte["Gumbel-Softmax Relaxation<br/>D_shared in R^(256x8) (MalConv Surrogate)"]
         FeatBranch --> GS_Feat["Uniform Discretization V bins<br/>D_i in R^(Vx1) (EMBER-DNN)"]
         
         GS_Byte --> BackpropA["Backpropagate Adversarial Loss<br/>L_adv = log(1 + exp(z_mal))"]
@@ -85,7 +106,7 @@ flowchart TD
     end
 
     subgraph StageB["(B) RL-based Refinement (Hard-Label Black-Box, Budget Q <= 250)"]
-        SampleDiscrete --> TargetCheckA{"Query Target Detector<br/>f(x_warm) == 0?"}
+        SampleDiscrete --> TargetCheckA{"Query External Oracle<br/>oracle_fn(x_warm) == 0?"}
         TargetCheckA -- "Yes (Already evades)" --> SkipB["Skip Stage B"]
         TargetCheckA -- "No (Still detected)" --> MABLoop["Stateless Multi-Armed Bandit Loop"]
         
@@ -99,8 +120,8 @@ flowchart TD
         FreshContent --> ApplyAction["Apply Action a in {OA, AS, SR, RC, RD, BC, SA}"]
         CachedContent --> ApplyAction
         
-        ApplyAction --> QueryTarget["Query Target Detector f(x_adv)<br/>q = q + 1"]
-        QueryTarget --> EvalVerdict{"f(x_adv) == 0?"}
+        ApplyAction --> QueryTarget["Query External Oracle oracle_fn(x_adv)<br/>q = q + 1"]
+        QueryTarget --> EvalVerdict{"oracle_fn(x_adv) == 0?"}
         EvalVerdict -- "No (Fail)" --> UpdateBeta["beta_k* = beta_k* + 1<br/>Check if q >= 250"]
         UpdateBeta --> MABLoop
         EvalVerdict -- "Yes (Success!)" --> UpdateAlpha["alpha_k* = alpha_k* + 1<br/>Advance to Stage C"]
@@ -113,8 +134,8 @@ flowchart TD
         OverlayCheck -- "Yes" --> SlideWindow["Coarse-to-Fine Sliding Window<br/>l_1 > l_2 > ... > l_n"]
         
         SlideWindow --> TentativeDelete["Tentatively delete window bytes [o, o+l)"]
-        TentativeDelete --> QueryMinTarget["Query Target f(x_candidate)<br/>q_C = q_C + 1"]
-        QueryMinTarget --> StillEvades{"Still Evades?<br/>f(x_candidate) == 0"}
+        TentativeDelete --> QueryMinTarget["Query External Oracle oracle_fn(x_candidate)<br/>q_C = q_C + 1"]
+        QueryMinTarget --> StillEvades{"Still Evades?<br/>oracle_fn(x_candidate) == 0"}
         StillEvades -- "Yes" --> AcceptDelete["Accept deletion (keep smaller candidate)"]
         StillEvades -- "No" --> RestoreBytes["Reject deletion (restore bytes)"]
         
@@ -129,14 +150,14 @@ flowchart TD
 ### 1. Stage A: Gradient-based Warm-Up
 
 - **Objective:** Move the sample $x$ towards the target decision boundary without making any target queries (0 target queries, 0 file size overhead).
-- **Differentiable Relaxation Equation (Eq. 2):**
-  $$w_{i,k} = \frac{\exp((\theta_{i,k} + g_{i,k}) / \tau)}{\sum_{j=1}^V \exp((\theta_{i,j} + g_{i,j}) / \tau)}$$
+- **Differentiable Relaxation Equation (Section 4.2, Eq. 2):**
+  $$w_{i,k} = \frac{\exp((\theta_{i,k} + g_{i,k}) / \tau)}{\sum_{j=1}^V \exp((\theta_{i,j} + g_{i,j}) / \tau)} \quad (2)$$
   where:
   - $\theta_i \in \mathbb{R}^V$ is the learnable proxy distribution for perturbable feature/byte index $i \in \mathcal{I}$, initialized to approximate the one-hot encoding of the original value (Section 4.2). `[DEFAULT CONFIGURATION: \theta_{i,k} = 10.0 if k = original_val else 0.0]`.
   - $g_{i,k} \sim \text{Gumbel}(0, 1) = -\log(-\log(u_{i,k}))$ with $u_{i,k} \sim \mathcal{U}(0, 1)$ (Section 4.2).
   - $\tau$ denotes the Gumbel-Softmax temperature parameter (Section 4.2). `[DEFAULT CONFIGURATION: \tau_0 = 1.0, decayed by 0.95 per iteration to 0.2]`.
 - **Embedding Reconstruction:**
-  - **Bytes-level (SA, DA):** Shared embedding matrix $D_{\text{shared}} \in \mathbb{R}^{256 \times 8}$ ($V=256, H=8$) from surrogate model (MalConv or AvastNet trained on Dike dataset) (Section 4.2 & 5.1).
+  - **Bytes-level (SA, DA):** Shared embedding matrix $D_{\text{shared}} \in \mathbb{R}^{256 \times 8}$ ($V=256, H=8$) from surrogate model (MalConv) (Section 4.2 & 5.1).
     $$e_i = w_i^\top D_{\text{shared}} \in \mathbb{R}^8 \quad (\forall i \in \mathcal{I}_{\text{bytes}})$$
     $$e_j = D_{\text{shared}}[F_j] \quad (\forall j \notin \mathcal{I}_{\text{bytes}})$$
   - **Feature-level (VM, TM):** For each scalar feature $F_i$, uniform discretization dictionary $D_i \in \mathbb{R}^{V \times 1}$ ($H=1$) over $[\min_i, \max_i]$ (Section 4.2). `[DEFAULT CONFIGURATION: V = 100 bins]`.
@@ -160,8 +181,8 @@ flowchart TD
   $$k^* = \arg\max_k \theta_k$$
 - **Reward & Feedback (Section 4.3 & 5.4):**
   - Standard ML detector (Hard-Label, Section 4.3):
-    - If $f(x_{\text{adv}}) = 0$: $\alpha_{k^*} \leftarrow \alpha_{k^*} + 1$ (Evasion successful $\rightarrow$ advance to Stage C).
-    - If $f(x_{\text{adv}}) = 1$: $\beta_{k^*} \leftarrow \beta_{k^*} + 1$ (Continue if total queries $q < Q=250$).
+    - If $\text{oracle\_fn}(x_{\text{adv}}) = 0$: $\alpha_{k^*} \leftarrow \alpha_{k^*} + 1$ (Evasion successful $\rightarrow$ advance to Stage C).
+    - If $\text{oracle\_fn}(x_{\text{adv}}) = 1$: $\beta_{k^*} \leftarrow \beta_{k^*} + 1$ (Continue if total queries $q < Q=250$).
   - VirusTotal mode (Multi-Engine Malicious Score, Section 5.4):
     - If $\text{VT\_Score}_{t} < \text{VT\_Score}_{t-1}$: positive reward ($\alpha_{k^*} \leftarrow \alpha_{k^*} + 1$).
     - Else: negative reward ($\beta_{k^*} \leftarrow \beta_{k^*} + 1$). Budget: 15 queries.
@@ -192,9 +213,9 @@ flowchart TD
   For each window size $l$:
   Slide left-to-right across the remaining overlay at offset $o = 0, l, 2l, \dots$
   Tentatively carve out bytes in $[o, o+l)$:
-  - Query target detector $f(x_{\text{candidate}})$.
-  - If $f(x_{\text{candidate}}) == 0$ (evasion intact): Commit deletion!
-  - If $f(x_{\text{candidate}}) == 1$ (evasion lost): Roll back deletion.
+  - Query target detector oracle $\text{oracle\_fn}(x_{\text{candidate}})$.
+  - If $\text{oracle\_fn}(x_{\text{candidate}}) == 0$ (evasion intact): Commit deletion!
+  - If $\text{oracle\_fn}(x_{\text{candidate}}) == 1$ (evasion lost): Roll back deletion.
   - Decrement remaining budget; terminate immediately if $q_C \ge Q_C$ or window is too small ($l < 64$).
 - **Library Feedback (Section 4.4 & Figure 1):** Extract remaining minimized overlay $c_{\text{min}}$, register it into $\mathcal{L}$ as proven compact adversarial content.
 
@@ -215,13 +236,12 @@ Paper2-Vault/baselines/PE/GRASP/
 ├── agent/
 │   ├── __init__.py
 │   ├── warmup_agent.py
-│   ├── mab_agent.py
+│   ├── mab_agent.py          # Reference-adapted from evasion-models/MAB-malware-shorted/core/bandit.py
 │   ├── perturbation_library.py
 │   └── grasp_pipeline.py
 ├── env/
 │   ├── __init__.py
 │   ├── malware_env.py
-│   ├── target_detector.py
 │   └── surrogate_detector.py
 ├── features/
 │   ├── __init__.py
@@ -232,16 +252,11 @@ Paper2-Vault/baselines/PE/GRASP/
 │   ├── __init__.py
 │   ├── surrogates/
 │   │   ├── malconv_surrogate.py
-│   │   ├── avastnet_surrogate.py
 │   │   └── ember_dnn_surrogate.py
-│   └── targets/
-│       ├── ember_target.py
-│       └── malconv_target.py
+│   └── checkpoints/
 ├── configs/
 │   ├── default.yaml
-│   ├── eval_malconv.yaml
-│   ├── eval_ember.yaml
-│   └── eval_virustotal.yaml
+│   └── attack.yaml
 ├── scripts/
 │   ├── extract_benign_seeds.py
 │   ├── train_surrogates.py
@@ -257,12 +272,10 @@ Paper2-Vault/baselines/PE/GRASP/
 │   ├── test_actions.py
 │   ├── test_gumbel_warmup.py
 │   ├── test_mab_library.py
-│   └── test_pruning.py
+│   ├── test_pruning.py
+│   └── test_functionality.py
 ├── .gitignore
-├── bib.bib
 ├── how-to-run.md
-├── paper.tex
-├── q.md
 ├── README.md
 └── requirements.txt
 ```
@@ -301,15 +314,15 @@ Implements the 10 atomic actions from Table 1, strictly preserving PE structural
 Implements the Stage C coarse-to-fine sliding window deletion on the appended overlay.
 ```python
 class SlidingWindowOverlayPruner:
-    def __init__(self, target_detector, max_queries=30, min_window=64):
-        self.target_detector = target_detector
+    def __init__(self, oracle_fn, max_queries=30, min_window=64):
+        self.oracle_fn = oracle_fn
         self.max_queries = max_queries  # Budget: <= 30 for ML targets, <= 5 for VT (Section 5.2 & 5.4)
         self.min_window = min_window    # [DEFAULT CONFIGURATION: 64 bytes]
 
     def prune(self, pe_bytes: bytes, original_len: int) -> Tuple[bytes, bytes, int]:
         # Identifies overlay: pe_bytes[original_len:]
         # Computes adaptive window schedule l_1 > l_2 > ... > l_n [DEFAULT CONFIGURATION]
-        # Iteratively deletes windows tentatively; accepts if target_detector returns 0
+        # Iteratively deletes windows tentatively; accepts if oracle_fn returns 0
         # Returns (minimized_pe_bytes, compact_overlay_bytes, queries_used)
 ```
 
@@ -359,13 +372,12 @@ class ThompsonSamplingMAB:
         # Samples theta_k ~ Beta(alpha, beta); returns arm with highest sample
 ```
 
-### 5. `env/target_detector.py` & `env/surrogate_detector.py`
-Clean black-box wrappers:
-- `TargetDetector`: Supports local `MalConvTarget` (MLSEC 2019 PyTorch), `EmberTarget` (MLSEC 2019 LightGBM), and `VirusTotalTarget` (REST API). Queries are strictly counted and cached. Budget capped at $Q \le 250$ for ML models, 15 queries for VT.
-- `SurrogateDetector`: Exposes differentiable PyTorch graph for:
-  - `MalConvSurrogate`: Trained on Dike dataset (Section 5.1).
-  - `AvastNetSurrogate`: 1D multi-kernel CNN trained on Dike dataset (Section 4.2 & 5.1).
-  - `EmberDNNSurrogate`: 3-layer MLP on 2381 EMBER features trained on SOREL-20M (Section 5.1). `[DEFAULT CONFIGURATION: 2381 -> 512 -> 256 -> 1 with ReLU, Dropout 0.2, Sigmoid]`.
+### 5. `env/malware_env.py` & `env/surrogate_detector.py`
+Black-box environment and internal surrogate models:
+- `MalwareEnv`: Implements the black-box interaction environment. Accepts an external black-box oracle callback (`oracle_fn: Callable[[bytes], int]`), tracks query count $q$, strictly enforces query budget ($Q \le 250$ total, $\le 30$ in Stage C), applies candidate actions, and computes perturbation metrics. Does NOT build or bundle target models internally.
+- `SurrogateDetector`: Exposes the differentiable PyTorch computation graph used strictly *internally* by GRASP's Stage A warm-up agent:
+  - `MalConvSurrogate`: Differentiable byte embedding graph ($D_{\text{shared}} \in \mathbb{R}^{256 \times 8}$).
+  - `EmberDNNSurrogate`: 3-layer MLP on 2381 EMBER features. `[DEFAULT CONFIGURATION: 2381 -> 512 -> 256 -> 1 with ReLU, Dropout 0.2, Sigmoid]`.
 
 ---
 
